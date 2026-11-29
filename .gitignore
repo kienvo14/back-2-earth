@@ -33,3 +33,8 @@ previews/
 
 # Base footage from tools/make_intro.py (the game ships the edited cut instead)
 art_source/intro_base/
+
+# .NET (dotnet/)
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/**/TestResults/

@@ -20,6 +20,7 @@ on:
       - "**.md"
       - "docs/**"
       - "art_source/**"
+      - "dotnet/**"
   workflow_dispatch:
 
 # One deploy at a time; a newer push replaces a queued or running one.
