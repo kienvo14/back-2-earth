@@ -85,7 +85,7 @@ public sealed class EscapeDialogue(ITextGenerator generator, ILogger<EscapeDialo
         return clean;
     }
 
-    public async Task<Result> ReplyAsync(JsonNode? data, bool mock, Func<string, string, string>? registerAudio,
+    public async Task<Result> ReplyAsync(JsonNode? data, bool mock, Func<string, string, Task<string>>? registerAudio,
         string voiceId, Memory? memory, CancellationToken ct = default)
     {
         var request = Validate(data);
@@ -146,7 +146,7 @@ public sealed class EscapeDialogue(ITextGenerator generator, ILogger<EscapeDialo
                 throw new FormatException("unsupported model response");
             line = string.Join(' ', line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
-            string? audioUrl = registerAudio is null ? null : "/npc/audio/" + registerAudio(voiceId, line) + ".mp3";
+            string? audioUrl = registerAudio is null ? null : "/npc/audio/" + await registerAudio(voiceId, line) + ".mp3";
             string? remember = null;
             if (J.IsString(result["remember"], out var note) && note.Trim().Length > 0)
             {

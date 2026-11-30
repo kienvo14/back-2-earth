@@ -35,6 +35,25 @@ A port of the Python backend (`companion_server.py`, `escape_dialogue.py`, `game
 - **Run event reports:** a run's report of up to 300 events is written in one batched round trip.
 - **Local dev store:** `B2E_IN_MEMORY_DB=1` gives a throwaway in-memory accounts and leaderboard store. It replaces `server/dev_save_server.py`.
 
+### Shared state in Redis
+
+With `REDIS_URL` set (for example `redis://localhost:6379`, or `rediss://` for TLS), every backend instance shares three things:
+
+| What | How |
+|---|---|
+| Per-player rate limits | An atomic token bucket in a Lua script. It uses Redis's own clock (`TIME`), so instances whose clocks drift still agree. |
+| Daily AI spend caps | One counter per UTC day, so 3 instances spend 1× the cap, not 3×. |
+| Voice lines | Line text and MP3s are kept for a day. A Redis lock (`LockTake`) makes sure each line is synthesized, and paid for, once across all instances. The others wait for the result. |
+
+Any instance can then serve a voice line another one wrote. Sticky routing in the load balancer becomes an optimisation rather than a requirement, and a failover no longer loses pending audio.
+
+If Redis goes down, the game keeps working:
+- The client fails fast (`BacklogPolicy.FailFast`, 1 s timeouts) instead of making players wait.
+- Each call falls back to that process's in-memory state.
+- One warning is logged every 30 s at most.
+
+`GET /health` reports `"shared_state"` as `local`, `redis` or `redis-down`. `REDIS_PREFIX` (default `b2e:`) lets several deployments share one Redis. This needs Redis 5 or later.
+
 ### Switching over
 
 Because both backends behave the same, the load balancer can run Python and C# instances side by side. `IMPL=mixed tools/run_lb_local.sh` shows this. The C# instances can take more of the traffic until the Python ones are retired, with no change to the game or Caddy.
@@ -99,5 +118,5 @@ Settings are in [appsettings.json](src/Back2Earth.LoadBalancer/appsettings.json)
 
 ## Known limits
 
-- **Daily spend caps are per process.** `TEXT_CALLS_PER_DAY` and `TTS_CHARS_PER_DAY` are counted in each backend's memory (Python and C# alike), so N backends allow N times the cap. Divide the caps by N when running several backends. Moving the counters into Postgres is the next step.
+- **Python backends keep per-process state.** Only the C# backend uses Redis. While Python instances are still in the pool, their rate limits and spend caps are counted separately, and their voice lines still need sticky routing, which the load balancer's default consistent hashing provides.
 - **A failover drops pending voice lines.** A player who moves to another backend loses any voice lines not yet fetched from the old one. The game already falls back to text when audio fails.

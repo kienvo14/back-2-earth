@@ -29,7 +29,12 @@ public static class BackendApp
 
         var services = builder.Services;
         services.AddSingleton(options);
+        // Shared state: in Redis when REDIS_URL is set, else in this process.
+        services.AddSingleton(_ => SharedState.Connect(options));
         services.AddSingleton(_ => new Limits(options.TextCallsPerDay, options.TtsCharsPerDay));
+        services.AddSingleton<ILimits>(sp => sp.GetRequiredService<SharedState>().Redis is null
+            ? sp.GetRequiredService<Limits>()
+            : ActivatorUtilities.CreateInstance<RedisLimits>(sp));
         services.AddSingleton(_ => new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
         {
             Timeout = Timeout.InfiniteTimeSpan, // each call sets its own deadline
@@ -37,6 +42,9 @@ public static class BackendApp
         services.AddSingleton<ITextGenerator, ModelClient>();
         services.AddSingleton<IVoiceSynthesizer, ElevenLabsVoice>();
         services.AddSingleton(sp => new AudioStore(options.AudioCacheSize, sp.GetRequiredService<IVoiceSynthesizer>(), options.ElevenLabsModel));
+        services.AddSingleton<IAudioStore>(sp => sp.GetRequiredService<SharedState>().Redis is null
+            ? sp.GetRequiredService<AudioStore>()
+            : ActivatorUtilities.CreateInstance<RedisAudioStore>(sp));
         services.AddSingleton<Companion>();
         services.AddSingleton<EscapeDialogue>();
         services.AddSingleton(_ => new GameHost(CreateGame(options, builder.Configuration)));
@@ -47,11 +55,13 @@ public static class BackendApp
         var api = app.Services.GetRequiredService<Api>();
         var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Back2Earth.Backend");
         var game = app.Services.GetRequiredService<GameHost>().Game;
-        log.LogInformation("Back2Earth backend (.NET) on http://{Host}:{Port} — {Mode}; crewmate {Voice}; {Db}",
+        var shared = app.Services.GetRequiredService<SharedState>();
+        log.LogInformation("Back2Earth backend (.NET) on http://{Host}:{Port} — {Mode}; crewmate {Voice}; {Db}; shared state: {Shared}",
             options.Host, options.Port,
             options.Mock ? "MOCK (canned lines)" : $"LIVE ({options.Provider}: {options.ActiveModel})",
             options.ElevenLabsKey.Length > 0 ? $"voice via {options.ElevenLabsModel}" : "no voice (no ELEVENLABS_API_KEY)",
-            game is null ? "leaderboard off (no DATABASE_URL)" : "leaderboard on");
+            game is null ? "leaderboard off (no DATABASE_URL)" : "leaderboard on",
+            shared.Redis is null ? "this process only (no REDIS_URL)" : $"Redis ({shared.Mode})");
 
         app.Run(api.HandleAsync);
         return app;
@@ -70,7 +80,7 @@ public static class BackendApp
 
 /// <summary>Routes requests, applies rate limits and writes JSON the way the Python handler does.</summary>
 public sealed partial class Api(
-    BackendOptions options, Limits limits, Companion companion, EscapeDialogue escape, AudioStore audio,
+    BackendOptions options, ILimits limits, Companion companion, EscapeDialogue escape, IAudioStore audio, SharedState shared,
     GameHost gameHost, ILogger<Api> log)
 {
     /// <summary>A full run report is ~90 bytes per event, up to 300 events.</summary>
@@ -138,6 +148,7 @@ public sealed partial class Api(
                     ["model"] = options.Mock ? null : options.ActiveModel,
                     ["npc_voice"] = options.Voice,
                     ["database"] = game is not null,
+                    ["shared_state"] = shared.Mode,
                     ["implementation"] = "dotnet",
                 }));
                 return;
@@ -271,7 +282,7 @@ public sealed partial class Api(
         }
 
         var (reply, remember) = await escape.ReplyAsync(data, options.Mock,
-            options.ElevenLabsKey.Length > 0 ? audio.Register : null, voiceId, memory, context.RequestAborted);
+            options.ElevenLabsKey.Length > 0 ? audio.RegisterAsync : null, voiceId, memory, context.RequestAborted);
         var live = reply.Status == 200 && (string?)reply.Body["source"] == "live";
 
         if (savedMemory && live)
@@ -343,7 +354,7 @@ public sealed partial class Api(
 
     private async Task<bool> LimitedAsync(HttpContext context, string bucket)
     {
-        var wait = limits.Allow(bucket, Client(context));
+        var wait = await limits.AllowAsync(bucket, Client(context));
         if (wait <= 0)
             return false;
         var reply = Reply.Error(429, "rate_limited");

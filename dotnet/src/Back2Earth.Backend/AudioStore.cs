@@ -4,11 +4,31 @@ using System.Text;
 namespace Back2Earth.Backend;
 
 /// <summary>
-/// Lines this server wrote, by id, and their MP3 once synthesized (LRU). A line is
-/// only spoken (and paid for) when the game actually asks for its audio, and only once.
+/// Voice lines this backend wrote, by id. A line is only spoken (and paid for) when
+/// the game asks for its audio, and only once. <see cref="AudioStore"/> keeps them in
+/// this process; <see cref="RedisAudioStore"/> shares them between instances.
 /// </summary>
-public sealed class AudioStore(int size, IVoiceSynthesizer voice, string modelId)
+public interface IAudioStore
 {
+    /// <summary>Remembers a line and returns its id for /npc/audio/&lt;id&gt;.mp3.</summary>
+    Task<string> RegisterAsync(string voiceId, string text);
+
+    /// <summary>MP3 bytes, synthesized on first request; null for an unknown id. Throws if synthesis fails.</summary>
+    Task<byte[]?> GetMp3Async(string key, CancellationToken ct = default);
+}
+
+/// <summary>In-process voice lines and their MP3s (LRU).</summary>
+public sealed class AudioStore(int size, IVoiceSynthesizer voice, string modelId) : IAudioStore
+{
+    /// <summary>Same id scheme as the Python server: sha256("voice|model|text"), 20 hex chars.</summary>
+    public static string LineId(string modelId, string voiceId, string text)
+    {
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{voiceId}|{modelId}|{text}"));
+        return Convert.ToHexStringLower(digest)[..20];
+    }
+
+    public Task<string> RegisterAsync(string voiceId, string text) => Task.FromResult(Register(voiceId, text));
+
     private sealed class Item(string voiceId, string text)
     {
         public string VoiceId { get; } = voiceId;
@@ -22,12 +42,7 @@ public sealed class AudioStore(int size, IVoiceSynthesizer voice, string modelId
     private readonly Dictionary<string, Item> _items = [];
     private readonly LinkedList<string> _order = new(); // oldest first
 
-    /// <summary>Same id scheme as the Python server: sha256("voice|model|text"), 20 hex chars.</summary>
-    public string LineId(string voiceId, string text)
-    {
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{voiceId}|{modelId}|{text}"));
-        return Convert.ToHexStringLower(digest)[..20];
-    }
+    public string LineId(string voiceId, string text) => LineId(modelId, voiceId, text);
 
     public string Register(string voiceId, string text)
     {
@@ -53,7 +68,6 @@ public sealed class AudioStore(int size, IVoiceSynthesizer voice, string modelId
         return key;
     }
 
-    /// <summary>MP3 bytes, synthesized on first request; null for an unknown id. Throws if synthesis fails.</summary>
     public async Task<byte[]?> GetMp3Async(string key, CancellationToken ct = default)
     {
         Item? item;

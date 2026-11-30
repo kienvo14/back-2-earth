@@ -35,14 +35,14 @@ public sealed class ModelClient : ITextGenerator
 {
     private readonly HttpClient _http;
     private readonly BackendOptions _options;
-    private readonly Limits _limits;
+    private readonly ILimits _limits;
     private readonly ILogger<ModelClient> _log;
     private readonly Func<DateTime> _clock;
     private readonly object _keyGate = new();
     private readonly Dictionary<string, DateTime> _resting = [];
     private int _nextKey;
 
-    public ModelClient(HttpClient http, BackendOptions options, Limits limits, ILogger<ModelClient> log,
+    public ModelClient(HttpClient http, BackendOptions options, ILimits limits, ILogger<ModelClient> log,
         Func<DateTime>? clock = null)
     {
         _http = http;
@@ -55,7 +55,7 @@ public sealed class ModelClient : ITextGenerator
     public async Task<string> GenerateAsync(string system, IReadOnlyList<Turn> turns, int maxTokens, TimeSpan timeout,
         CancellationToken ct = default)
     {
-        if (!_limits.SpendTextCall())
+        if (!await _limits.SpendTextCallAsync())
             throw new InvalidOperationException("daily text budget used up");
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -173,13 +173,13 @@ public sealed class ModelClient : ITextGenerator
 }
 
 /// <summary>ElevenLabs text to speech, under the daily character cap.</summary>
-public sealed class ElevenLabsVoice(HttpClient http, BackendOptions options, Limits limits) : IVoiceSynthesizer
+public sealed class ElevenLabsVoice(HttpClient http, BackendOptions options, ILimits limits) : IVoiceSynthesizer
 {
     public async Task<byte[]> SynthesizeAsync(string text, string voiceId, CancellationToken ct = default)
     {
         if (options.ElevenLabsKey.Length == 0)
             throw new InvalidOperationException("no ELEVENLABS_API_KEY");
-        if (!limits.SpendTts(text.Length))
+        if (!await limits.SpendTtsAsync(text.Length))
             throw new InvalidOperationException("daily voice budget used up");
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

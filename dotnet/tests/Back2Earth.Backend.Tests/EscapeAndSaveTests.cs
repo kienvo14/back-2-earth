@@ -106,7 +106,7 @@ public class EscapeDialogueTests
     public async Task VoiceUsesTheAudioCacheRoute()
     {
         var generator = new FakeGenerator((_, _) => """{"line":"On my way.","action":"lift_locker"}""");
-        var (reply, _) = await Dialogue(generator).ReplyAsync(Fixtures.Obj(Valid), false, (_, _) => new string('a', 20), "v", null);
+        var (reply, _) = await Dialogue(generator).ReplyAsync(Fixtures.Obj(Valid), false, (_, _) => Task.FromResult(new string('a', 20)), "v", null);
         Assert.Equal("/npc/audio/" + new string('a', 20) + ".mp3", (string)reply.Body["audio_url"]!);
     }
 

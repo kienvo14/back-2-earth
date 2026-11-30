@@ -1,6 +1,7 @@
 # Build and test the C# services in dotnet/: the load balancer and the backend.
 # The backend's database tests run against a throwaway TimescaleDB with the
-# same server/schema.sql that production uses.
+# same server/schema.sql that production uses, and its shared-state tests
+# against a throwaway Redis.
 name: .NET services
 
 on:
@@ -29,9 +30,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       # A URL like the one Tiger Cloud hands out, so the URL parsing is tested too.
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5

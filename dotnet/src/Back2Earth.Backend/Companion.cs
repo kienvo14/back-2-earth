@@ -17,7 +17,7 @@ public sealed record Reply(int Status, JsonObject Body)
 
 /// <summary>ECHO lines (POST /companion) and the original crewmate chat (POST /npc/talk).</summary>
 public sealed partial class Companion(
-    BackendOptions options, ITextGenerator generator, AudioStore audio, ILogger<Companion> log)
+    BackendOptions options, ITextGenerator generator, IAudioStore audio, ILogger<Companion> log)
 {
     public const int MaxLine = 180;     // ECHO
     public const int MaxNpcLine = 240;  // crewmate
@@ -238,7 +238,7 @@ public sealed partial class Companion(
         if (line.Length == 0)
             return Reply.Error(502, "model_unavailable");
 
-        string? audioUrl = options.ElevenLabsKey.Length > 0 ? $"/npc/audio/{audio.Register(options.NpcVoiceId, line)}.mp3" : null;
+        string? audioUrl = options.ElevenLabsKey.Length > 0 ? $"/npc/audio/{await audio.RegisterAsync(options.NpcVoiceId, line)}.mp3" : null;
         return Reply.Ok(new JsonObject { ["npc_id"] = req.NpcId, ["line"] = line, ["source"] = "model", ["audio_url"] = audioUrl });
     }
 }

@@ -40,6 +40,11 @@ public sealed class BackendOptions
 
     public string DatabaseUrl { get; set; } = "";
 
+    /// <summary>Optional. With it, rate limits, spend caps and voice lines are shared by all instances.</summary>
+    public string RedisUrl { get; set; } = "";
+    /// <summary>Key prefix, so several deployments (or tests) can share one Redis.</summary>
+    public string RedisPrefix { get; set; } = "b2e:";
+
     // Spend caps (the endpoints are public and the keys cost money).
     public int TextCallsPerDay { get; set; } = 3000;
     public int TtsCharsPerDay { get; set; } = 40000;
@@ -90,6 +95,8 @@ public sealed class BackendOptions
             ElevenLabsFormat = S("ELEVENLABS_FORMAT", d.ElevenLabsFormat),
             TtsTimeoutSeconds = D("TTS_TIMEOUT", d.TtsTimeoutSeconds),
             DatabaseUrl = S("DATABASE_URL", ""),
+            RedisUrl = S("REDIS_URL", ""),
+            RedisPrefix = S("REDIS_PREFIX", d.RedisPrefix),
             TextCallsPerDay = I("TEXT_CALLS_PER_DAY", d.TextCallsPerDay),
             TtsCharsPerDay = I("TTS_CHARS_PER_DAY", d.TtsCharsPerDay),
         };

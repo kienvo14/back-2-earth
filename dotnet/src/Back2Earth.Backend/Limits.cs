@@ -2,8 +2,20 @@ using System.Diagnostics;
 
 namespace Back2Earth.Backend;
 
-/// <summary>Per-client token buckets plus global daily spend caps. Thread-safe.</summary>
-public sealed class Limits
+/// <summary>
+/// Rate limits and daily spend caps. In memory (<see cref="Limits"/>) they are per
+/// process; with Redis (<see cref="RedisLimits"/>) every backend instance shares them.
+/// </summary>
+public interface ILimits
+{
+    /// <summary>0 if allowed (and a token is spent), else seconds to wait.</summary>
+    ValueTask<double> AllowAsync(string bucket, string client);
+    ValueTask<bool> SpendTextCallAsync();
+    ValueTask<bool> SpendTtsAsync(int chars);
+}
+
+/// <summary>Per-client token buckets plus global daily spend caps, in this process. Thread-safe.</summary>
+public sealed class Limits : ILimits
 {
     /// <summary>name -> (burst, seconds per token). Same numbers as the Python server.</summary>
     public static readonly IReadOnlyDictionary<string, (int Burst, double Per)> DefaultBuckets =
@@ -82,6 +94,10 @@ public sealed class Limits
             return true;
         }
     }
+
+    public ValueTask<double> AllowAsync(string bucket, string client) => ValueTask.FromResult(Allow(bucket, client));
+    public ValueTask<bool> SpendTextCallAsync() => ValueTask.FromResult(SpendTextCall());
+    public ValueTask<bool> SpendTtsAsync(int chars) => ValueTask.FromResult(SpendTts(chars));
 
     private void RollDay()
     {
