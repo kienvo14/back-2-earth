@@ -1,0 +1,64 @@
+# Stress test: raise the request rate in steps until each setup breaks, to find its
+# capacity (loadtest/stress.js). The paced load test can't show this: its players
+# set a fixed rate.
+#   baseline:  one backend, reached directly, no balancer, no Redis
+#   full:      the compose.yaml stack (balancer, 3 backends, Redis, Postgres)
+# The per-step table appears on the run page as a job summary and notices.
+#
+# Run it from the Actions tab; it also runs when the stress test itself changes.
+# k6 shares the runner (4 vCPUs) with every container, so the limits found are the
+# runner's as much as the stack's: compare setups and commits, not absolute numbers.
+name: Stress test
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: Arrival rates to step through (iterations/s, comma-separated)
+        default: "100,200,400,600,800,1000,1300,1600,2000"
+      step_seconds:
+        description: Seconds per step (5 s ramp, then hold)
+        default: "30"
+      mode:
+        description: Which setups to test
+        type: choice
+        options: [both, full, baseline]
+        default: both
+  push:
+    branches: [dev, "userStory*"]
+    paths: ["loadtest/stress.js", "tools/stress_report.py", ".github/workflows/stress.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TEST: stress
+      MODE: ${{ inputs.mode || 'both' }}
+      STEPS: ${{ inputs.steps || '100,200,400,600,800,1000,1300,1600,2000' }}
+      STEP_S: ${{ inputs.step_seconds || '30' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Stress test (baseline, then full stack)
+        run: tools/loadtest.sh
+      - name: Report
+        if: always()
+        run: python3 tools/stress_report.py loadtest/results/stress
+      - name: Logs if it failed
+        if: failure()
+        run: docker compose --profile baseline logs --tail 80
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: stress-results
+          path: loadtest/results/stress/
+      - name: Stop the stack
+        if: always()
+        run: docker compose --profile baseline --profile loadtest down -v

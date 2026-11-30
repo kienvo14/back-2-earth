@@ -162,6 +162,22 @@ Both get the same players and the same 30 s outage. k6 tags every request `befor
 
 **In CI.** The **Load test** workflow runs the same script on GitHub's runners. Start it from the Actions tab, or it runs on pushes that change the stack. The report appears on the run page as a job summary and notices. A runner is one shared VM running every container at once, so treat its numbers as a regression baseline, not production capacity. The backends also run in mock AI mode, so the test measures our stack, not Gemini or ElevenLabs.
 
+## Stress test
+
+The load test's players act at the game's pace, so its request rate is fixed: it shows latency and failover, not how much the stack can take. The stress test (`loadtest/stress.js`) finds that limit.
+
+```sh
+TEST=stress tools/loadtest.sh                          # baseline, then full stack
+TEST=stress MODE=full STEPS=500,1000,2000,3000 tools/loadtest.sh
+```
+
+- **Rate in steps.** It raises the arrival rate in steps (default 100 to 2,000 iterations/s, 30 s each) with k6's `ramping-arrival-rate`. New iterations start on schedule whether or not earlier ones have finished, as real players keep clicking. A slow server therefore builds a queue instead of quietly slowing the test down.
+- **Requests.** Each iteration is one player action, in the same mix as the load test. A run is two requests. Requests come from a pool of 50,000 player IPs, so per-player rate limits never trigger.
+- **Sustained step.** A step counts as sustained if at least 95% of its scheduled iterations ran, p95 stayed under `STRESS_P95_MS` (default 200 ms) and under 1% of requests failed.
+- **Capacity.** A setup's capacity is the highest step it sustained, with every lower step sustained too.
+- **Report.** `tools/stress_report.py` writes `loadtest/results/stress/report.md`, with each setup's capacity and the per-step table.
+- **In CI.** The **Stress test** workflow runs it from the Actions tab, with the steps as inputs. k6 shares the runner's 4 vCPUs with every container, so the limits are partly the runner's. Use the numbers to compare setups and commits, not as production capacity.
+
 ## Known limits
 
 - **Python backends keep per-process state.** Only the C# backend uses Redis. While Python instances are still in the pool, their rate limits and spend caps are counted separately, and their voice lines still need sticky routing, which the load balancer's default consistent hashing provides.

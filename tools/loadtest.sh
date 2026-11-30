@@ -5,6 +5,8 @@
 #   MODE=full tools/loadtest.sh             # balancer + 3 backends + Redis (compose.yaml)
 #   MODE=baseline tools/loadtest.sh         # one backend, reached directly, no balancer, no Redis
 #   PLAYERS=500 DURATION=2m FAILOVER=0 ...  # more players, longer, no outage
+#   TEST=stress tools/loadtest.sh           # stress test instead (loadtest/stress.js): raise
+#                                           # the request rate in steps until each setup breaks
 #
 # Each setup gets the same players and the same outage (a backend stopped DOWN_AT
 # seconds into full load, for DOWN_FOR seconds), on a fresh database, so the two
@@ -17,8 +19,14 @@ cd "$(dirname "$0")/.."
 export PLAYERS="${PLAYERS:-200}" DURATION="${DURATION:-90s}" P95_MS="${P95_MS:-300}"
 export DOWN_AT="${DOWN_AT:-40}" DOWN_FOR="${DOWN_FOR:-30}"
 MODE="${MODE:-both}"
+TEST="${TEST:-load}"
 FAILOVER="${FAILOVER:-1}"
 RESULTS=loadtest/results
+case "$TEST" in
+  load) SCRIPT=/scripts/players.js ;;
+  stress) SCRIPT=/scripts/stress.js; RESULTS=loadtest/results/stress; FAILOVER=0 ;; # no outage: find the limit
+  *) echo "TEST must be load or stress" >&2; exit 2 ;;
+esac
 
 sleep_until() { # epoch seconds; returns at once if already past
   local wait=$(($1 - $(date +%s)))
@@ -62,14 +70,18 @@ run_mode() { # full | baseline
     curl -fsS http://127.0.0.1:8790/lb/status > "$out/lb-status-before.json" || true
   fi
 
-  echo "== [$mode] $PLAYERS players for $DURATION; $victim down at ${DOWN_AT}s for ${DOWN_FOR}s (failover: $FAILOVER)"
+  if [ "$TEST" = stress ]; then
+    echo "== [$mode] stress test: steps ${STEPS:-default} iterations/s"
+  else
+    echo "== [$mode] $PLAYERS players for $DURATION; $victim down at ${DOWN_AT}s for ${DOWN_FOR}s (failover: $FAILOVER)"
+  fi
   # The outage happens at fixed wall-clock times, passed to k6 so its phase tags
   # match what really happened (k6 may take a few seconds to start).
   local start_s outage_from outage_to
   start_s=$(date +%s)
   outage_from=$((start_s + 15 + DOWN_AT))   # 15 s ramp-up
   outage_to=$((outage_from + DOWN_FOR))
-  MODE=$mode docker compose --profile loadtest run --rm --no-deps -e BASE_URL="$target"     -e OUTAGE_FROM="$((outage_from * 1000))" -e OUTAGE_TO="$((outage_to * 1000))" k6 &
+  MODE=$mode docker compose --profile loadtest run --rm --no-deps -e BASE_URL="$target"     -e RESULTS_DIR="/scripts/${RESULTS#loadtest/}/$mode" -e STEPS="${STEPS:-}" -e STEP_S="${STEP_S:-}"     -e OUTAGE_FROM="$((outage_from * 1000))" -e OUTAGE_TO="$((outage_to * 1000))" k6 run "$SCRIPT" &
   local k6_pid=$!
 
   if [ "$FAILOVER" = 1 ]; then
@@ -111,5 +123,9 @@ case "$MODE" in
 esac
 
 # CI runs the report as its own step (so it appears even if this script fails).
+if [ "$TEST" = stress ]; then
+  [ -n "${GITHUB_ACTIONS:-}" ] || python3 tools/stress_report.py "$RESULTS" || true
+  exit 0   # breaking is the point of a stress test; only the report says how far each setup got
+fi
 [ -n "${GITHUB_ACTIONS:-}" ] || python3 tools/loadtest_report.py "$RESULTS" || true
 exit "$full_status"
