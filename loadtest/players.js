@@ -16,11 +16,18 @@ const PLAYERS = parseInt(__ENV.PLAYERS || '200', 10);
 const DURATION = __ENV.DURATION || '90s';
 const P95_MS = parseInt(__ENV.P95_MS || '300', 10);
 const RESULTS = __ENV.RESULTS_DIR || '/scripts/results';
-// When tools/loadtest.sh stops a backend, counted from the end of the 15 s ramp-up.
-// The "outage" phase includes 10 s after the restart, while the backend rejoins.
+// The outage window, as wall-clock times (ms since epoch) that tools/loadtest.sh
+// chose and acts on, so phases match the real events however long k6 took to
+// start. The "outage" phase includes 10 s after the restart, while the backend
+// rejoins. Without them (k6 run by hand), the window is counted from k6's start.
 const RAMP_S = 15;
 const DOWN_AT = parseInt(__ENV.DOWN_AT || '40', 10);
 const DOWN_FOR = parseInt(__ENV.DOWN_FOR || '30', 10);
+const OUTAGE_FROM = parseInt(__ENV.OUTAGE_FROM || '0', 10);
+const OUTAGE_TO = parseInt(__ENV.OUTAGE_TO || '0', 10);
+// The game gives up on slow calls (ECHO after 3 s); without this, k6 would wait
+// 60 s on a dead backend and an outage would show up as missing requests, not errors.
+const TIMEOUT = __ENV.REQUEST_TIMEOUT || '5s';
 const PHASES = ['before', 'outage', 'after'];
 
 const ENDPOINTS = ['leaderboard', 'companion', 'npc_talk', 'escape_talk', 'run_start', 'run_end'];
@@ -66,9 +73,11 @@ function player() {
 }
 
 function phaseAt(startMs) {
-  const s = (Date.now() - startMs) / 1000 - RAMP_S;
-  if (s < DOWN_AT) return 'before';
-  return s < DOWN_AT + DOWN_FOR + 10 ? 'outage' : 'after';
+  const now = Date.now();
+  const from = OUTAGE_FROM || startMs + (RAMP_S + DOWN_AT) * 1000;
+  const to = (OUTAGE_TO || from + DOWN_FOR * 1000) + 10000;
+  if (now < from) return 'before';
+  return now < to ? 'outage' : 'after';
 }
 
 let phase = 'before';
@@ -77,6 +86,7 @@ function post(path, body, name, ip) {
   return http.post(`${BASE}${path}`, JSON.stringify(body), {
     headers: Object.assign({ 'CF-Connecting-IP': ip }, JSON_HEADERS),
     tags: { name, phase },
+    timeout: TIMEOUT,
   });
 }
 
@@ -92,7 +102,7 @@ export default function (data) {
   phase = phaseAt(data.start);
 
   // Every second: the leaderboard (the menu and win screen poll it).
-  const board = http.get(`${BASE}/leaderboard?limit=10`, { headers: { 'CF-Connecting-IP': ip }, tags: { name: 'leaderboard', phase } });
+  const board = http.get(`${BASE}/leaderboard?limit=10`, { headers: { 'CF-Connecting-IP': ip }, tags: { name: 'leaderboard', phase }, timeout: TIMEOUT });
   check(board, { 'leaderboard 200': (r) => r.status === 200 });
 
   // Every 6 s: an ECHO line (bucket: 6 burst, 1 per 5 s).

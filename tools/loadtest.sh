@@ -20,6 +20,11 @@ MODE="${MODE:-both}"
 FAILOVER="${FAILOVER:-1}"
 RESULTS=loadtest/results
 
+sleep_until() { # epoch seconds; returns at once if already past
+  local wait=$(($1 - $(date +%s)))
+  if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
+}
+
 wait_for() { # url, what
   for _ in $(seq 1 90); do
     if curl -fsS "$1" > /dev/null 2>&1; then return 0; fi
@@ -58,20 +63,24 @@ run_mode() { # full | baseline
   fi
 
   echo "== [$mode] $PLAYERS players for $DURATION; $victim down at ${DOWN_AT}s for ${DOWN_FOR}s (failover: $FAILOVER)"
-  MODE=$mode docker compose --profile loadtest run --rm --no-deps -e BASE_URL="$target" k6 &
+  # The outage happens at fixed wall-clock times, passed to k6 so its phase tags
+  # match what really happened (k6 may take a few seconds to start).
+  local start_s outage_from outage_to
+  start_s=$(date +%s)
+  outage_from=$((start_s + 15 + DOWN_AT))   # 15 s ramp-up
+  outage_to=$((outage_from + DOWN_FOR))
+  MODE=$mode docker compose --profile loadtest run --rm --no-deps -e BASE_URL="$target"     -e OUTAGE_FROM="$((outage_from * 1000))" -e OUTAGE_TO="$((outage_to * 1000))" k6 &
   local k6_pid=$!
 
   if [ "$FAILOVER" = 1 ]; then
-    sleep "$((DOWN_AT + 15))"   # + the 15 s ramp-up
+    sleep_until "$outage_from"
     echo "== [$mode] $(date +%T) stopping $victim"
     docker compose stop "$victim"
     if [ "$mode" = full ]; then
       sleep 3
       curl -fsS http://127.0.0.1:8790/lb/status > "$out/lb-status-during.json" || true
-      sleep "$((DOWN_FOR - 3))"
-    else
-      sleep "$DOWN_FOR"
     fi
+    sleep_until "$outage_to"
     echo "== [$mode] $(date +%T) starting $victim again"
     docker compose start "$victim"
   fi
@@ -89,6 +98,7 @@ run_mode() { # full | baseline
 
 mkdir -p "$RESULTS"
 rm -f "$RESULTS/report.md"
+docker compose --profile loadtest pull -q k6   # so pulling the image doesn't eat into the first run
 full_status=0
 case "$MODE" in
   full) run_mode full || full_status=$? ;;

@@ -166,13 +166,14 @@ def main() -> int:
         if summary:
             with open(summary, "a") as f:
                 f.write(report)
+        # GitHub shows at most 10 notices per step, so two lines per setup.
         for mode, run in runs.items():
             print(f"::notice title={LABELS[mode]}::{run.count:,} requests at {run.rate:.1f}/s; "
                   f"p50 {ms(run.latency('med'))}, p95 {ms(run.latency('p(95)'))}, p95 normal {ms(run.latency('p(95)', phase='before'))}; "
                   f"failed {pct(run.failed())} overall, {pct(run.failed('outage'))} during the outage "
-                  f"({run.failed_count('outage'):,} requests)")
-            for name in ENDPOINTS:
-                print(f"::notice title=[{mode}] p95 {name}::{ms(run.latency('p(95)', name=name))}")
+                  f"({run.failed_count('outage'):,} of {int(run.value('http_reqs{phase:outage}', 'count') or 0):,} requests)")
+            print(f"::notice title=[{mode}] p95 per endpoint::" +
+                  ", ".join(f"{n} {ms(run.latency('p(95)', name=n))}" for n in ENDPOINTS))
     return 0
 
 
