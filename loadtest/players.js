@@ -16,6 +16,12 @@ const PLAYERS = parseInt(__ENV.PLAYERS || '200', 10);
 const DURATION = __ENV.DURATION || '90s';
 const P95_MS = parseInt(__ENV.P95_MS || '300', 10);
 const RESULTS = __ENV.RESULTS_DIR || '/scripts/results';
+// When tools/loadtest.sh stops a backend, counted from the end of the 15 s ramp-up.
+// The "outage" phase includes 10 s after the restart, while the backend rejoins.
+const RAMP_S = 15;
+const DOWN_AT = parseInt(__ENV.DOWN_AT || '40', 10);
+const DOWN_FOR = parseInt(__ENV.DOWN_FOR || '30', 10);
+const PHASES = ['before', 'outage', 'after'];
 
 const ENDPOINTS = ['leaderboard', 'companion', 'npc_talk', 'escape_talk', 'run_start', 'run_end'];
 
@@ -40,6 +46,12 @@ export const options = {
     },
     // Per-endpoint latency (also makes k6 report each one separately).
     Object.fromEntries(ENDPOINTS.map((n) => [`http_req_duration{name:${n}}`, [`p(95)<${P95_MS * 2}`]])),
+    // Always-true thresholds, only so k6 reports errors and latency per phase.
+    Object.fromEntries(PHASES.flatMap((p) => [
+      [`http_req_failed{phase:${p}}`, ['rate<=1']],
+      [`http_req_duration{phase:${p}}`, ['p(95)>=0']],
+      [`http_reqs{phase:${p}}`, ['count>=0']],
+    ])),
   ),
 };
 
@@ -53,21 +65,34 @@ function player() {
   };
 }
 
+function phaseAt(startMs) {
+  const s = (Date.now() - startMs) / 1000 - RAMP_S;
+  if (s < DOWN_AT) return 'before';
+  return s < DOWN_AT + DOWN_FOR + 10 ? 'outage' : 'after';
+}
+
+let phase = 'before';
+
 function post(path, body, name, ip) {
   return http.post(`${BASE}${path}`, JSON.stringify(body), {
     headers: Object.assign({ 'CF-Connecting-IP': ip }, JSON_HEADERS),
-    tags: { name },
+    tags: { name, phase },
   });
 }
 
 let runToken = null; // per player (each VU has its own copy)
 
-export default function () {
+export function setup() {
+  return { start: Date.now() };
+}
+
+export default function (data) {
   const { ip, guest } = player();
   const i = __ITER;
+  phase = phaseAt(data.start);
 
   // Every second: the leaderboard (the menu and win screen poll it).
-  const board = http.get(`${BASE}/leaderboard?limit=10`, { headers: { 'CF-Connecting-IP': ip }, tags: { name: 'leaderboard' } });
+  const board = http.get(`${BASE}/leaderboard?limit=10`, { headers: { 'CF-Connecting-IP': ip }, tags: { name: 'leaderboard', phase } });
   check(board, { 'leaderboard 200': (r) => r.status === 200 });
 
   // Every 6 s: an ECHO line (bucket: 6 burst, 1 per 5 s).
@@ -125,6 +150,11 @@ export function handleSummary(data) {
   for (const name of ENDPOINTS) {
     const sub = m[`http_req_duration{name:${name}}`];
     if (sub) lines.push(`  ${name.padEnd(13)} p95 ${ms(sub.values['p(95)'])}`);
+  }
+  for (const p of PHASES) {
+    const failed = m[`http_req_failed{phase:${p}}`];
+    const reqs = m[`http_reqs{phase:${p}}`];
+    if (failed && reqs) lines.push(`  ${p.padEnd(13)} ${reqs.values.count} requests, ${(failed.values.rate * 100).toFixed(2)}% failed`);
   }
   lines.push('');
   return {

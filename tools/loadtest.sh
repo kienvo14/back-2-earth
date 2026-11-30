@@ -1,59 +1,105 @@
 #!/usr/bin/env bash
-# Load-test the whole stack (compose.yaml) and kill a backend in the middle of it.
+# Load-test the server side and kill a backend in the middle of it.
 #
-#   tools/loadtest.sh                         # 200 players for 90 s, backend-2 down from 40 s to 70 s
-#   PLAYERS=500 DURATION=2m tools/loadtest.sh
-#   FAILOVER=0 tools/loadtest.sh              # steady state only
+#   tools/loadtest.sh                       # both setups below, one after the other
+#   MODE=full tools/loadtest.sh             # balancer + 3 backends + Redis (compose.yaml)
+#   MODE=baseline tools/loadtest.sh         # one backend, reached directly, no balancer, no Redis
+#   PLAYERS=500 DURATION=2m FAILOVER=0 ...  # more players, longer, no outage
 #
-# Needs Docker with Compose. Results: loadtest/results/ (summary.json, lb-status-*.json,
-# report.md). Exit code is k6's: non-zero if a threshold (errors, p95) failed.
+# Each setup gets the same players and the same outage (a backend stopped DOWN_AT
+# seconds into full load, for DOWN_FOR seconds), on a fresh database, so the two
+# reports compare like for like. Results: loadtest/results/<mode>/ and
+# loadtest/results/report.md. Exits non-zero if the full stack misses its thresholds;
+# the baseline is expected to fail them during its outage, so it never fails the run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export PLAYERS="${PLAYERS:-200}" DURATION="${DURATION:-90s}"
+export PLAYERS="${PLAYERS:-200}" DURATION="${DURATION:-90s}" P95_MS="${P95_MS:-300}"
+export DOWN_AT="${DOWN_AT:-40}" DOWN_FOR="${DOWN_FOR:-30}"
+MODE="${MODE:-both}"
 FAILOVER="${FAILOVER:-1}"
-DOWN_AT="${DOWN_AT:-40}"        # seconds into the test
-DOWN_FOR="${DOWN_FOR:-30}"
 RESULTS=loadtest/results
+
+wait_for() { # url, what
+  for _ in $(seq 1 90); do
+    if curl -fsS "$1" > /dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  echo "Timed out waiting for $2 ($1)" >&2
+  return 1
+}
+
+run_mode() { # full | baseline
+  local mode=$1 target health victim
+  if [ "$mode" = full ]; then
+    target=http://loadbalancer:8787; health=http://127.0.0.1:8787/health; victim=backend-2
+  else
+    target=http://backend-solo:8080; health=http://127.0.0.1:8081/health; victim=backend-solo
+  fi
+  local out="$RESULTS/$mode"
+  rm -rf "$out"; mkdir -p "$out"
+
+  echo "== [$mode] starting on a fresh database"
+  docker compose --profile baseline --profile loadtest down -v --remove-orphans > /dev/null 2>&1 || true
+  if [ "$mode" = full ]; then
+    docker compose up -d --build loadbalancer
+  else
+    docker compose --profile baseline up -d --build backend-solo
+  fi
+  wait_for "$health" "$mode stack"
+  curl -fsS "$health"; echo
+  if [ "$mode" = full ]; then
+    # Start from a full pool: every backend healthy in the balancer's eyes.
+    for _ in $(seq 1 30); do
+      if curl -fsS http://127.0.0.1:8790/lb/health 2>/dev/null | grep -q '"healthy": 3'; then break; fi
+      sleep 1
+    done
+    curl -fsS http://127.0.0.1:8790/lb/status > "$out/lb-status-before.json" || true
+  fi
+
+  echo "== [$mode] $PLAYERS players for $DURATION; $victim down at ${DOWN_AT}s for ${DOWN_FOR}s (failover: $FAILOVER)"
+  MODE=$mode docker compose --profile loadtest run --rm --no-deps -e BASE_URL="$target" k6 &
+  local k6_pid=$!
+
+  if [ "$FAILOVER" = 1 ]; then
+    sleep "$((DOWN_AT + 15))"   # + the 15 s ramp-up
+    echo "== [$mode] $(date +%T) stopping $victim"
+    docker compose stop "$victim"
+    if [ "$mode" = full ]; then
+      sleep 3
+      curl -fsS http://127.0.0.1:8790/lb/status > "$out/lb-status-during.json" || true
+      sleep "$((DOWN_FOR - 3))"
+    else
+      sleep "$DOWN_FOR"
+    fi
+    echo "== [$mode] $(date +%T) starting $victim again"
+    docker compose start "$victim"
+  fi
+
+  set +e
+  wait "$k6_pid"
+  local status=$?
+  set -e
+  if [ "$mode" = full ]; then
+    curl -fsS http://127.0.0.1:8790/lb/status > "$out/lb-status-after.json" || true
+  fi
+  echo "== [$mode] k6 exit code $status"
+  return "$status"
+}
+
 mkdir -p "$RESULTS"
-rm -f "$RESULTS"/*.json "$RESULTS"/report.md
+rm -f "$RESULTS/report.md"
+full_status=0
+case "$MODE" in
+  full) run_mode full || full_status=$? ;;
+  baseline) run_mode baseline || true ;;
+  both)
+    run_mode baseline || true
+    run_mode full || full_status=$?
+    ;;
+  *) echo "MODE must be full, baseline or both" >&2; exit 2 ;;
+esac
 
-lb_status() { curl -fsS http://127.0.0.1:8790/lb/status > "$RESULTS/lb-status-$1.json" || echo "{}" > "$RESULTS/lb-status-$1.json"; }
-
-echo "== Starting the stack"
-docker compose up -d --build
-for _ in $(seq 1 60); do
-  if curl -fsS http://127.0.0.1:8787/health > /dev/null 2>&1; then break; fi
-  sleep 2
-done
-curl -fsS http://127.0.0.1:8787/health; echo
-# Wait until the balancer sees every backend healthy, so the test starts from a full pool.
-for _ in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:8790/lb/health 2>/dev/null | grep -q '"healthy": 3'; then break; fi
-  sleep 1
-done
-lb_status before
-
-echo "== Load test: $PLAYERS players for $DURATION (failover: $FAILOVER)"
-docker compose --profile loadtest run --rm k6 &
-k6_pid=$!
-
-if [ "$FAILOVER" = 1 ]; then
-  sleep "$((DOWN_AT + 15))"     # + the 15 s ramp-up
-  echo "== $(date +%T) stopping backend-2"
-  docker compose stop backend-2
-  sleep 3
-  lb_status during
-  sleep "$((DOWN_FOR - 3))"
-  echo "== $(date +%T) starting backend-2 again"
-  docker compose start backend-2
-fi
-
-set +e
-wait "$k6_pid"
-status=$?
-set -e
-lb_status after
-
-[ -n "${GITHUB_ACTIONS:-}" ] || python3 tools/loadtest_report.py "$RESULTS" || true   # CI runs it as its own step
-exit "$status"
+# CI runs the report as its own step (so it appears even if this script fails).
+[ -n "${GITHUB_ACTIONS:-}" ] || python3 tools/loadtest_report.py "$RESULTS" || true
+exit "$full_status"

@@ -12,8 +12,9 @@
 # Live AI: put GEMINI_API_KEY / ELEVENLABS_API_KEY in a .env file next to this one
 # (gitignored) and set COMPANION_MOCK=0 there.
 #
-# Load test (tools/loadtest.sh runs it with a backend failure in the middle):
-#   docker compose --profile loadtest run --rm k6
+# Load test (tools/loadtest.sh runs it with a backend failure in the middle, and
+# compares against backend-solo: one backend, no balancer, no Redis):
+#   tools/loadtest.sh
 
 x-backend: &backend
   build:
@@ -57,6 +58,16 @@ services:
   backend-2: *backend
   backend-3: *backend
 
+  # Baseline for the load test: one backend, reached directly, no balancer, no Redis.
+  backend-solo:
+    <<: *backend
+    profiles: [baseline]
+    environment:
+      <<: *backend-env
+      REDIS_URL: ""
+    ports:
+      - "127.0.0.1:8081:8080"
+
   postgres:
     image: timescale/timescaledb:latest-pg17
     environment:
@@ -92,6 +103,9 @@ services:
       PLAYERS: ${PLAYERS:-200}
       DURATION: ${DURATION:-90s}
       P95_MS: ${P95_MS:-300}
+      DOWN_AT: ${DOWN_AT:-40}
+      DOWN_FOR: ${DOWN_FOR:-30}
+      RESULTS_DIR: /scripts/results/${MODE:-full}
     command: ["run", "/scripts/players.js"]
     depends_on: [loadbalancer]
 

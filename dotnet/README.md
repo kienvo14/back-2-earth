@@ -136,10 +136,17 @@ docker compose stop backend-2              # players fail over; start it again t
 `tools/loadtest.sh` starts the stack and runs [k6](https://k6.io) against it (`loadtest/players.js`). It stops `backend-2` partway through and starts it again later.
 
 ```sh
-tools/loadtest.sh                          # 200 players, 90 s at full load
+tools/loadtest.sh                          # baseline, then full stack: 200 players, 90 s at full load
+MODE=full tools/loadtest.sh                # one setup only (full | baseline)
 PLAYERS=500 DURATION=3m tools/loadtest.sh
 FAILOVER=0 tools/loadtest.sh               # steady state only
 ```
+
+**Baseline comparison.** By default the script tests two setups on the same machine, one after the other, each on a fresh database:
+- **Baseline:** one backend reached directly, with no balancer and no Redis (`backend-solo` in `compose.yaml`).
+- **Full stack:** the balancer, three backends and Redis.
+
+Both get the same players and the same 30 s outage. k6 tags every request `before`, `outage` or `after`, so the report shows the error rate *during* the failure, not just averaged over the run. `report.md` puts the two side by side: throughput, p50 and p95 latency, and failed requests overall and during the outage.
 
 **What the simulated players do.** Each k6 virtual user is one player with its own IP, sent as `CF-Connecting-IP` as Cloudflare would send it. That spreads players over the hash ring the way real traffic does. It also keeps each player inside the per-player rate limits, so the test measures throughput and latency rather than 429s. Each player does what the game does:
 - reads the leaderboard every second

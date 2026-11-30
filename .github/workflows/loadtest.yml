@@ -1,5 +1,7 @@
-# Load test: the whole stack from compose.yaml (balancer, 3 backends, Redis,
-# Postgres) under simulated players, with one backend stopped mid-test.
+# Load test: simulated players against two setups on the same runner, each with
+# one backend stopped mid-test, and a side-by-side report:
+#   baseline:  one backend, reached directly, no balancer, no Redis
+#   full:      the compose.yaml stack (balancer, 3 backends, Redis, Postgres)
 # The numbers appear on the run page as a job summary and notices.
 #
 # Run it from the Actions tab; it also runs when the stack changes on a branch.
@@ -16,6 +18,11 @@ on:
       duration:
         description: Time at full load (k6 duration, e.g. 90s, 3m)
         default: "90s"
+      mode:
+        description: Which setups to test
+        type: choice
+        options: [both, full, baseline]
+        default: both
   push:
     branches: [dev, "userStory*"]
     paths: ["dotnet/src/**", "compose.yaml", "loadtest/**", "tools/loadtest*", ".github/workflows/loadtest.yml"]
@@ -30,25 +37,28 @@ concurrency:
 jobs:
   loadtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       PLAYERS: ${{ inputs.players || '200' }}
       DURATION: ${{ inputs.duration || '90s' }}
+      MODE: ${{ inputs.mode || 'both' }}
+      DOWN_AT: "40"
+      DOWN_FOR: "30"
     steps:
       - uses: actions/checkout@v5
-      - name: Load test with a backend failure mid-test
+      - name: Load test (baseline, then full stack), each with a backend failure mid-test
         run: tools/loadtest.sh
       - name: Report
         if: always()
         run: python3 tools/loadtest_report.py loadtest/results
       - name: Logs if it failed
         if: failure()
-        run: docker compose logs --tail 80 loadbalancer backend-1 backend-2 backend-3
-      - uses: actions/upload-artifact@v4
+        run: docker compose --profile baseline logs --tail 80
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: loadtest-results
           path: loadtest/results/
       - name: Stop the stack
         if: always()
-        run: docker compose --profile loadtest down -v
+        run: docker compose --profile baseline --profile loadtest down -v
