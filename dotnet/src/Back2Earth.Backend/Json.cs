@@ -45,8 +45,20 @@ public static class J
     public static bool IsNumber(JsonNode? node, out double value)
     {
         value = 0;
+        if (node is not JsonValue v || v.GetValueKind() != JsonValueKind.Number)
+            return false;
+        // Read the JSON text rather than TryGetValue<double>: that refuses nodes built
+        // from an int or long in code, while parsed and built nodes must behave the same.
+        return double.TryParse(v.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+               && double.IsFinite(value);
+    }
+
+    /// <summary>An integer literal (Python's isinstance(x, int)): 3 yes, 3.0 no.</summary>
+    public static bool IsIntegerLiteral(JsonNode? node, out long value)
+    {
+        value = 0;
         return node is JsonValue v && v.GetValueKind() == JsonValueKind.Number
-               && v.TryGetValue(out value) && double.IsFinite(value);
+               && long.TryParse(v.ToJsonString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
     /// <summary>A number with no fractional part: 3 and 3.0 both count.</summary>
@@ -218,7 +230,7 @@ public static class PythonJson
             sb.Append(whole.ToString(CultureInfo.InvariantCulture));
             return;
         }
-        var d = value.GetValue<double>();
+        var d = double.Parse(raw, NumberStyles.Float, CultureInfo.InvariantCulture);
         var text = d.ToString("R", CultureInfo.InvariantCulture);
         if (text.Contains('E'))
         {

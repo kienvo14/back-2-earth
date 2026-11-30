@@ -178,7 +178,7 @@ public sealed class PostgresGameStore : IGameStore, IAsyncDisposable
         await using var cmd = Cmd(conn, "SELECT snapshot::text, revision, extract(epoch FROM updated_at)::float8 FROM game_saves WHERE account_id = $1", accountId);
         await using var r = await cmd.ExecuteReaderAsync();
         if (!await r.ReadAsync())
-            return new JsonObject { ["snapshot"] = null, ["revision"] = 0, ["updated_at"] = null };
+            return new JsonObject { ["snapshot"] = null, ["revision"] = 0L, ["updated_at"] = null };
         return new JsonObject
         {
             ["snapshot"] = r.IsDBNull(0) ? null : JsonNode.Parse(r.GetString(0)),

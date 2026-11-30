@@ -142,7 +142,7 @@ public sealed class InMemoryGameStore : IGameStore
         lock (_gate)
         {
             if (!_saves.TryGetValue(accountId, out var save))
-                return Task.FromResult(new JsonObject { ["snapshot"] = null, ["revision"] = 0, ["updated_at"] = null });
+                return Task.FromResult(new JsonObject { ["snapshot"] = null, ["revision"] = 0L, ["updated_at"] = null });
             return Task.FromResult(new JsonObject
             {
                 ["snapshot"] = save.Snapshot?.DeepClone(),

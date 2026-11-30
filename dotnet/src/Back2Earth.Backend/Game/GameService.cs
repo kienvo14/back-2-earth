@@ -156,8 +156,7 @@ public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds
         if (data is not JsonObject obj)
             return Reply.Error(400, "invalid_save");
         // Python: isinstance(revision, int), so 1.0 is refused here (unlike most fields).
-        if (obj["revision"] is not JsonValue rev || rev.GetValueKind() != JsonValueKind.Number
-            || !rev.TryGetValue(out long revision) || revision is < 0 or > 9007199254740992L)
+        if (!J.IsIntegerLiteral(obj["revision"], out var revision) || revision is < 0 or > 9007199254740992L)
             return Reply.Error(400, "invalid_revision");
         var snapshot = delete ? null : obj["snapshot"];
         if (!delete && !SaveGames.Valid(snapshot))
