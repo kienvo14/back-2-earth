@@ -41,7 +41,7 @@ jobs:
     container:
       image: barichello/godot-ci:4.7.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The image keeps its templates under /root; Actions runs with a different HOME.
       - name: Set up export templates

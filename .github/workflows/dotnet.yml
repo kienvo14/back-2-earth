@@ -1,12 +1,14 @@
-# Build and test the C# services in dotnet/ (load balancer, later the backend).
+# Build and test the C# services in dotnet/: the load balancer and the backend.
+# The backend's database tests run against a throwaway TimescaleDB with the
+# same server/schema.sql that production uses.
 name: .NET services
 
 on:
   push:
-    branches: [main, dev]
-    paths: ["dotnet/**", ".github/workflows/dotnet.yml"]
+    branches: [main, dev, "userStory*"]
+    paths: ["dotnet/**", "server/schema.sql", "server/fixtures/**", ".github/workflows/dotnet.yml"]
   pull_request:
-    paths: ["dotnet/**", ".github/workflows/dotnet.yml"]
+    paths: ["dotnet/**", "server/schema.sql", "server/fixtures/**", ".github/workflows/dotnet.yml"]
   workflow_dispatch:
 
 permissions:
@@ -16,9 +18,23 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # A URL like the one Tiger Cloud hands out, so the URL parsing is tested too.
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
       - name: Build

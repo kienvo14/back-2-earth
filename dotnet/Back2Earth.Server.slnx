@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Back2Earth.Backend/Back2Earth.Backend.csproj" />
     <Project Path="src/Back2Earth.LoadBalancer/Back2Earth.LoadBalancer.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Back2Earth.Backend.Tests/Back2Earth.Backend.Tests.csproj" />
     <Project Path="tests/Back2Earth.LoadBalancer.Tests/Back2Earth.LoadBalancer.Tests.csproj" />
   </Folder>
 </Solution>

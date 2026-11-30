@@ -4,10 +4,40 @@ ASP.NET Core (.NET 10) services for the Back2Earth backend. Godot ignores this f
 
 | Project | What it is |
 |---|---|
-| `src/Back2Earth.LoadBalancer` | Reverse proxy that spreads players over several companion-server processes |
+| `src/Back2Earth.Backend` | The game backend in C#: a drop-in replacement for `server/companion_server.py` |
+| `src/Back2Earth.LoadBalancer` | Reverse proxy that spreads players over several backend processes |
+| `tests/Back2Earth.Backend.Tests` | The Python test suite ported to xUnit, plus Postgres integration tests |
 | `tests/Back2Earth.LoadBalancer.Tests` | xUnit unit and end-to-end tests |
 
-The C# port of the companion server (`server/companion_server.py`) comes next.
+## Backend
+
+A port of the Python backend (`companion_server.py`, `escape_dialogue.py`, `game_db.py`, `save_games.py`). It does everything the Python version does:
+
+- **ECHO and crewmate chat** through Google Gemini, with key rotation and a rest period for rate-limited keys, or through Anthropic.
+- **Voice lines** from ElevenLabs, generated only when the game asks for them and cached by line id.
+- **Escape crew dialogue.** The model's chosen action is checked against an allowlist, and Aaron and Dhan keep separate memories.
+- **Accounts, runs and the leaderboard** in Postgres/TimescaleDB, with anti-cheat run timing and a login lockout.
+- **Versioned cloud saves**, using the same checkpoint validation as `SaveGame.compatible()` in Godot.
+
+### Drop-in compatibility
+
+- **Configuration:** the same environment variables (`COMPANION_PORT`, `GEMINI_API_KEY(S)`, `ELEVENLABS_API_KEY`, `DATABASE_URL`, `TEXT_CALLS_PER_DAY`, …), so it runs from the existing `/etc/back2earth/companion.env`.
+- **API:** the same routes, status codes, error strings, rate-limit buckets and CORS headers. Path matching is exact, query strings included, as in the Python handler.
+- **Data:** the same database schema (`server/schema.sql`).
+- **Passwords:** scrypt hashes in the same `scrypt$N$r$p$salt$hash` format, so existing accounts keep logging in. .NET has no scrypt, so it is implemented here (RFC 7914) and tested against the RFC vectors and against hashes produced by Python's `hashlib.scrypt`.
+- **Voice line ids:** the same `/npc/audio/<id>.mp3` scheme.
+- **Python's rules for types and lengths.** `3.0` counts as an integer, `true` is never a number, and lengths are counted in code points, not UTF-16 units (an emoji is 1 character, as in Python). Prompts and size limits use a `json.dumps`-compatible writer, so the model sees exactly the same text.
+- **Identifying it:** `GET /health` adds `"implementation": "dotnet"`.
+
+### Differences from the Python version
+
+- **Database connections:** Npgsql's connection pool replaces Python's single shared connection behind a lock, so database calls no longer queue. A dropped pooled connection is retried once.
+- **Run event reports:** a run's report of up to 300 events is written in one batched round trip.
+- **Local dev store:** `B2E_IN_MEMORY_DB=1` gives a throwaway in-memory accounts and leaderboard store. It replaces `server/dev_save_server.py`.
+
+### Switching over
+
+Because both backends behave the same, the load balancer can run Python and C# instances side by side. `IMPL=mixed tools/run_lb_local.sh` shows this. The C# instances can take more of the traffic until the Python ones are retired, with no change to the game or Caddy.
 
 ## Load balancer
 
@@ -56,13 +86,18 @@ curl http://127.0.0.1:8790/lb/health   # 200 if any backend is healthy
 ## Run
 
 ```sh
-tools/run_lb_local.sh          # 3 mock companion servers + the balancer
+tools/run_lb_local.sh                 # 3 mock Python backends + the balancer
+IMPL=dotnet tools/run_lb_local.sh     # 3 C# backends
+IMPL=mixed tools/run_lb_local.sh      # Python and C# side by side
+dotnet run --project dotnet/src/Back2Earth.Backend   # one backend on :8787, like companion_server.py
 dotnet test dotnet/Back2Earth.Server.slnx
 ```
+
+The Postgres tests run when `TEST_DATABASE_URL` points at a disposable Postgres with TimescaleDB. CI starts one. Without it they are skipped.
 
 Settings are in [appsettings.json](src/Back2Earth.LoadBalancer/appsettings.json). Any of them can be overridden with environment variables, for example `LoadBalancer__Strategy=LeastConnections` or `LoadBalancer__Backends__0__Url=http://10.0.0.5:8801`.
 
 ## Known limits
 
-- **Daily spend caps are per process.** `TEXT_CALLS_PER_DAY` and `TTS_CHARS_PER_DAY` are counted in each companion server's memory, so N backends allow N times the cap. Divide the caps by N when running several backends, until the C# backend keeps the counters in Postgres.
+- **Daily spend caps are per process.** `TEXT_CALLS_PER_DAY` and `TTS_CHARS_PER_DAY` are counted in each backend's memory (Python and C# alike), so N backends allow N times the cap. Divide the caps by N when running several backends. Moving the counters into Postgres is the next step.
 - **A failover drops pending voice lines.** A player who moves to another backend loses any voice lines not yet fetched from the old one. The game already falls back to text when audio fails.
