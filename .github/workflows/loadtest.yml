@@ -1,0 +1,54 @@
+# Load test: the whole stack from compose.yaml (balancer, 3 backends, Redis,
+# Postgres) under simulated players, with one backend stopped mid-test.
+# The numbers appear on the run page as a job summary and notices.
+#
+# Run it from the Actions tab; it also runs when the stack changes on a branch.
+# A GitHub runner is a shared 4-core VM running every container at once, so
+# treat the numbers as a regression check, not as production capacity.
+name: Load test
+
+on:
+  workflow_dispatch:
+    inputs:
+      players:
+        description: Simulated players
+        default: "200"
+      duration:
+        description: Time at full load (k6 duration, e.g. 90s, 3m)
+        default: "90s"
+  push:
+    branches: [dev, "userStory*"]
+    paths: ["dotnet/src/**", "compose.yaml", "loadtest/**", "tools/loadtest*", ".github/workflows/loadtest.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loadtest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  loadtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PLAYERS: ${{ inputs.players || '200' }}
+      DURATION: ${{ inputs.duration || '90s' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Load test with a backend failure mid-test
+        run: tools/loadtest.sh
+      - name: Report
+        if: always()
+        run: python3 tools/loadtest_report.py loadtest/results
+      - name: Logs if it failed
+        if: failure()
+        run: docker compose logs --tail 80 loadbalancer backend-1 backend-2 backend-3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loadtest-results
+          path: loadtest/results/
+      - name: Stop the stack
+        if: always()
+        run: docker compose --profile loadtest down -v

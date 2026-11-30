@@ -26,8 +26,14 @@ public sealed class LoadBalancerOptions
     /// <summary>Public address the game (through Caddy) talks to.</summary>
     public string ListenUrl { get; set; } = "http://127.0.0.1:8787";
 
-    /// <summary>Loopback-only port for GET /lb/status and /lb/health. 0 turns it off.</summary>
+    /// <summary>Port for GET /lb/status and /lb/health. 0 turns it off.</summary>
     public int AdminPort { get; set; } = 8790;
+
+    /// <summary>
+    /// Address the admin port binds to. Loopback by default so it is never public;
+    /// in a container it must be 0.0.0.0, with the port published to the host's loopback only.
+    /// </summary>
+    public string AdminListenAddress { get; set; } = "127.0.0.1";
 
     public BalancingStrategyKind Strategy { get; set; } = BalancingStrategyKind.ConsistentHash;
 
@@ -87,6 +93,7 @@ public sealed class LoadBalancerOptions
         if (PassiveFailureThreshold < 1) errors.Add("PassiveFailureThreshold must be at least 1.");
         if (VirtualNodesPerWeight is < 1 or > 1000) errors.Add("VirtualNodesPerWeight must be 1-1000.");
         if (AdminPort is < 0 or > 65535) errors.Add("AdminPort must be 0-65535.");
+        if (!System.Net.IPAddress.TryParse(AdminListenAddress, out _)) errors.Add("AdminListenAddress must be an IP address.");
         if (!Uri.TryCreate(ListenUrl, UriKind.Absolute, out var listen))
             errors.Add($"ListenUrl '{ListenUrl}' is not a URL.");
         else if (AdminPort != 0 && listen.Port == AdminPort)

@@ -116,6 +116,43 @@ The Postgres tests run when `TEST_DATABASE_URL` points at a disposable Postgres 
 
 Settings are in [appsettings.json](src/Back2Earth.LoadBalancer/appsettings.json). Any of them can be overridden with environment variables, for example `LoadBalancer__Strategy=LeastConnections` or `LoadBalancer__Backends__0__Url=http://10.0.0.5:8801`.
 
+## Docker Compose
+
+`compose.yaml` at the repo root runs the whole server side: the load balancer, three C# backends, Redis and Postgres with TimescaleDB, using `server/schema.sql`.
+
+```sh
+docker compose up --build                  # mock AI: no keys, no cost
+curl http://127.0.0.1:8787/health          # through the balancer
+curl http://127.0.0.1:8790/lb/status       # backend health and traffic
+docker compose stop backend-2              # players fail over; start it again to bring it back
+```
+
+- **Ports:** only the balancer's ports are published, and only to `127.0.0.1`.
+- **Images:** multi-stage builds on the .NET 10 SDK, running as the non-root `app` user from `mcr.microsoft.com/dotnet/aspnet:10.0`.
+- **Live AI:** put the keys in a gitignored `.env` next to `compose.yaml` and set `COMPANION_MOCK=0`.
+
+## Load test
+
+`tools/loadtest.sh` starts the stack and runs [k6](https://k6.io) against it (`loadtest/players.js`). It stops `backend-2` partway through and starts it again later.
+
+```sh
+tools/loadtest.sh                          # 200 players, 90 s at full load
+PLAYERS=500 DURATION=3m tools/loadtest.sh
+FAILOVER=0 tools/loadtest.sh               # steady state only
+```
+
+**What the simulated players do.** Each k6 virtual user is one player with its own IP, sent as `CF-Connecting-IP` as Cloudflare would send it. That spreads players over the hash ring the way real traffic does. It also keeps each player inside the per-player rate limits, so the test measures throughput and latency rather than 429s. Each player does what the game does:
+- reads the leaderboard every second
+- asks ECHO for a line every 6 s
+- chats with the crew on both chat routes
+- starts and reports a run every 10 s, which writes the run and 20 events to Postgres
+
+**Thresholds.** The run fails if more than 1% of requests fail or if p95 latency goes over `P95_MS` (default 300 ms). Both apply to the whole run, including the backend failure.
+
+**Output.** Results go to `loadtest/results/`: `report.md`, the k6 `summary.json`, and the balancer's `/lb/status` before, during and after the failure.
+
+**In CI.** The **Load test** workflow runs the same script on GitHub's runners. Start it from the Actions tab, or it runs on pushes that change the stack. The report appears on the run page as a job summary and notices. A runner is one shared VM running every container at once, so treat its numbers as a regression baseline, not production capacity. The backends also run in mock AI mode, so the test measures our stack, not Gemini or ElevenLabs.
+
 ## Known limits
 
 - **Python backends keep per-process state.** Only the C# backend uses Redis. While Python instances are still in the pool, their rate limits and spend caps are counted separately, and their voice lines still need sticky routing, which the load balancer's default consistent hashing provides.

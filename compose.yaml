@@ -1,0 +1,99 @@
+# The whole Back2Earth server side on one machine:
+#
+#   game ──► load balancer :8787 ─┬─ backend-1 ─┐
+#            status :8790          ├─ backend-2 ─┼─► Redis (shared state)
+#                                  └─ backend-3 ─┴─► Postgres + TimescaleDB
+#
+#   docker compose up --build              # mock AI mode: no keys, no cost
+#   curl http://127.0.0.1:8787/health      # through the balancer
+#   curl http://127.0.0.1:8790/lb/status   # which backends are up
+#   docker compose stop backend-2          # watch players fail over
+#
+# Live AI: put GEMINI_API_KEY / ELEVENLABS_API_KEY in a .env file next to this one
+# (gitignored) and set COMPANION_MOCK=0 there.
+#
+# Load test (tools/loadtest.sh runs it with a backend failure in the middle):
+#   docker compose --profile loadtest run --rm k6
+
+x-backend: &backend
+  build:
+    context: ./dotnet
+    dockerfile: src/Back2Earth.Backend/Dockerfile
+  image: back2earth/backend:local
+  restart: unless-stopped
+  environment: &backend-env
+    COMPANION_MOCK: ${COMPANION_MOCK:-1}
+    GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+    DATABASE_URL: postgres://postgres:postgres@postgres:5432/back2earth?sslmode=disable
+    REDIS_URL: redis://redis:6379
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  loadbalancer:
+    build:
+      context: ./dotnet
+      dockerfile: src/Back2Earth.LoadBalancer/Dockerfile
+    image: back2earth/loadbalancer:local
+    restart: unless-stopped
+    environment:
+      LoadBalancer__Backends__0__Name: backend-1
+      LoadBalancer__Backends__0__Url: http://backend-1:8080
+      LoadBalancer__Backends__1__Name: backend-2
+      LoadBalancer__Backends__1__Url: http://backend-2:8080
+      LoadBalancer__Backends__2__Name: backend-3
+      LoadBalancer__Backends__2__Url: http://backend-3:8080
+      LoadBalancer__HealthCheck__IntervalSeconds: "2"
+      # Requests come from the host or k6, not Cloudflare; k6 sets CF-Connecting-IP to fake many players.
+      LoadBalancer__TrustCloudflareHeader: "true"
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8790:8790"   # status: published to this machine only
+    depends_on: [backend-1, backend-2, backend-3]
+
+  backend-1: *backend
+  backend-2: *backend
+  backend-3: *backend
+
+  postgres:
+    image: timescale/timescaledb:latest-pg17
+    environment:
+      POSTGRES_DB: back2earth
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      # Runs once, on first start, after the image's own script enables TimescaleDB.
+      - ./server/schema.sql:/docker-entrypoint-initdb.d/zz-back2earth-schema.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: while the schema runs on first start, Postgres only listens on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d back2earth"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [loadtest]
+    user: "0:0"   # to write loadtest/results/ on the host, whoever owns the checkout
+    volumes:
+      - ./loadtest:/scripts
+    environment:
+      BASE_URL: http://loadbalancer:8787
+      PLAYERS: ${PLAYERS:-200}
+      DURATION: ${DURATION:-90s}
+      P95_MS: ${P95_MS:-300}
+    command: ["run", "/scripts/players.js"]
+    depends_on: [loadbalancer]
+
+volumes:
+  pgdata:

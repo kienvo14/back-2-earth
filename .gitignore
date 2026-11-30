@@ -38,3 +38,6 @@ art_source/intro_base/
 dotnet/**/bin/
 dotnet/**/obj/
 dotnet/**/TestResults/
+
+# Load test output (tools/loadtest.sh)
+loadtest/results/

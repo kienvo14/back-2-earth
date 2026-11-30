@@ -17,7 +17,7 @@ public static class LoadBalancerApp
 
         var urls = new List<string> { options.ListenUrl };
         if (options.AdminPort > 0)
-            urls.Add($"http://127.0.0.1:{options.AdminPort}"); // loopback only: never public
+            urls.Add($"http://{options.AdminListenAddress}:{options.AdminPort}"); // loopback by default: never public
         builder.WebHost.UseUrls([.. urls]);
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
