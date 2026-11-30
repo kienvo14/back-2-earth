@@ -9,9 +9,11 @@ namespace Back2Earth.Backend.Game;
 /// Each method returns a <see cref="Reply"/>; storage failures surface as
 /// <see cref="GameDbException"/> and the HTTP layer answers 503.
 /// </summary>
-public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds = null)
+public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds = null, ILeaderboardCache? board = null)
 {
     private readonly object _gate = new();
+    // Without a cache given (tests), concurrent reads still share one query but nothing is kept.
+    private readonly ILeaderboardCache _board = board ?? new LocalLeaderboardCache(TimeSpan.Zero);
     private readonly Dictionary<string, (int Fails, double Until)> _fails = []; // lower(username) -> lockout state
     private readonly Func<double> _now = monotonicSeconds ?? (() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
 
@@ -124,6 +126,7 @@ public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds
             return Reply.Error(401, "wrong", "Incorrect password. Your account has not been deleted.");
         }
         await store.DeleteAccountAsync(account.Id);
+        await _board.InvalidateAsync();
         ClearFails(key);
         return Reply.Ok(new JsonObject { ["ok"] = true });
     }
@@ -206,8 +209,12 @@ public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds
             return Reply.Error(400, "implausible", "That was faster than possible");
         if (!await store.FinishRunAsync(run, Math.Round(info.AgeSeconds, 2)))
             return Reply.Error(409, "already_ended");
-        await store.AddEventsAsync(run.RunToken, run.Events);
-        var best = run.Outcome == "won" ? await store.BestForAsync(GameRules.PlayerKey(info.AccountId, info.GuestId)) : null;
+        BestTime? best = null;
+        if (run.Outcome == "won")
+        {
+            await _board.InvalidateAsync(); // only wins can change the board
+            best = await store.BestForAsync(GameRules.PlayerKey(info.AccountId, info.GuestId));
+        }
         return Reply.Ok(new JsonObject
         {
             ["outcome"] = run.Outcome,
@@ -227,6 +234,7 @@ public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds
             return Reply.Error(400, "invalid", "bad run_token");
         if (!await store.ClaimRunAsync(runToken, account.Id))
             return Reply.Error(409, "cannot_claim", "This run can't be saved any more");
+        await _board.InvalidateAsync(); // a claimed win moves from the guest name to the username
         return Reply.Ok(new JsonObject
         {
             ["username"] = account.Username,
@@ -236,7 +244,8 @@ public sealed class GameService(IGameStore store, Func<double>? monotonicSeconds
 
     public async Task<Reply> LeaderboardAsync(int limit, string token)
     {
-        var entries = await store.LeaderboardAsync(Math.Clamp(limit, 1, 20));
+        var top = await _board.GetAsync(() => store.LeaderboardAsync(ILeaderboardCache.Top));
+        var entries = top.Take(Math.Clamp(limit, 1, ILeaderboardCache.Top));
         JsonObject? me = null;
         if (await AccountAsync(token) is { } account)
         {

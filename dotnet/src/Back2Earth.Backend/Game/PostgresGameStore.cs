@@ -220,36 +220,59 @@ public sealed class PostgresGameStore : IGameStore, IAsyncDisposable
             r.IsDBNull(2) ? null : r.GetInt64(2), r.IsDBNull(3) ? null : r.GetString(3));
     });
 
+    /// <summary>
+    /// One transaction and one commit for the whole report, in two round trips (the
+    /// batch, with BEGIN in front, then COMMIT). Before, it took two transactions and
+    /// one INSERT per event. The batch runs three statements:
+    ///   1. lock the run while it is still open, so a second /runs/end for the same
+    ///      run waits here and then finds it ended;
+    ///   2. insert all events in one statement (unnest over arrays), only if the run
+    ///      is still open, timed from its start;
+    ///   3. end the run. Its row count says whether this call ended it.
+    /// If the run was already ended, 2 and 3 touch nothing.
+    /// </summary>
     public Task<bool> FinishRunAsync(RunEnd run, double durationSeconds) => RunAsync(async conn =>
-        await ExecAsync(conn,
-            "UPDATE runs SET ended_at = now(), outcome = $1, duration_s = $2, time_left_s = $3, debris_hits = $4, " +
-            "boots_uses = $5, npc_messages = $6, objectives_done = $7 WHERE run_token = $8 AND ended_at IS NULL",
-            run.Outcome, durationSeconds, run.TimeLeftS, (int)run.DebrisHits, (int)run.BootsUses,
-            (int)run.NpcMessages, (int)run.ObjectivesDone, run.RunToken) == 1);
-
-    public Task AddEventsAsync(string runToken, IReadOnlyList<RunEvent> events)
     {
-        if (events.Count == 0)
-            return Task.CompletedTask;
-        return RunAsync(async conn =>
+        await using var tx = await conn.BeginTransactionAsync();
+        await using var batch = new NpgsqlBatch(conn, tx);
+
+        var lockRun = new NpgsqlBatchCommand("SELECT 1 FROM runs WHERE run_token = $1 AND ended_at IS NULL FOR UPDATE");
+        lockRun.Parameters.Add(new NpgsqlParameter { Value = run.RunToken });
+        batch.BatchCommands.Add(lockRun);
+
+        if (run.Events.Count > 0)
         {
-            // One round trip for the whole report (up to 300 events).
-            await using var batch = new NpgsqlBatch(conn);
-            foreach (var e in events)
-            {
-                var command = new NpgsqlBatchCommand(
-                    "INSERT INTO events (time, run_token, event, room, objective) " +
-                    "SELECT r.started_at + make_interval(secs => $1), $2, $3, $4, $5 FROM runs r WHERE r.run_token = $2");
-                command.Parameters.Add(new NpgsqlParameter { Value = e.T });
-                command.Parameters.Add(new NpgsqlParameter { Value = runToken });
-                command.Parameters.Add(new NpgsqlParameter { Value = e.Event });
-                command.Parameters.Add(P(NpgsqlDbType.Text, e.Room));
-                command.Parameters.Add(P(NpgsqlDbType.Text, e.Objective));
-                batch.BatchCommands.Add(command);
-            }
-            await batch.ExecuteNonQueryAsync();
-        });
-    }
+            var events = new NpgsqlBatchCommand(
+                "INSERT INTO events (time, run_token, event, room, objective) " +
+                "SELECT r.started_at + make_interval(secs => e.t), r.run_token, e.event, e.room, e.objective " +
+                "FROM runs r CROSS JOIN unnest($2::float8[], $3::text[], $4::text[], $5::text[]) AS e(t, event, room, objective) " +
+                "WHERE r.run_token = $1 AND r.ended_at IS NULL");
+            events.Parameters.Add(new NpgsqlParameter { Value = run.RunToken });
+            events.Parameters.Add(new NpgsqlParameter<double[]>
+                { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Double, TypedValue = [.. run.Events.Select(e => e.T)] });
+            events.Parameters.Add(TextArray(run.Events.Select(e => (string?)e.Event)));
+            events.Parameters.Add(TextArray(run.Events.Select(e => e.Room)));
+            events.Parameters.Add(TextArray(run.Events.Select(e => e.Objective)));
+            batch.BatchCommands.Add(events);
+        }
+
+        var end = new NpgsqlBatchCommand(
+            "UPDATE runs SET ended_at = now(), outcome = $1, duration_s = $2, time_left_s = $3, debris_hits = $4, " +
+            "boots_uses = $5, npc_messages = $6, objectives_done = $7 WHERE run_token = $8 AND ended_at IS NULL");
+        foreach (var value in new object[] { run.Outcome, durationSeconds, run.TimeLeftS, (int)run.DebrisHits,
+                     (int)run.BootsUses, (int)run.NpcMessages, (int)run.ObjectivesDone, run.RunToken })
+            end.Parameters.Add(new NpgsqlParameter { Value = value });
+        batch.BatchCommands.Add(end);
+
+        await batch.ExecuteNonQueryAsync();
+        var ended = end.RecordsAffected == 1;
+        await tx.CommitAsync();
+        return ended;
+    });
+
+    /// <summary>A text[] parameter; null elements are sent as SQL NULL.</summary>
+    private static NpgsqlParameter TextArray(IEnumerable<string?> values) =>
+        new() { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = values.ToArray() };
 
     public Task<bool> ClaimRunAsync(string runToken, long accountId) => RunAsync(async conn =>
         await ExecAsync(conn,

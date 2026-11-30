@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using Back2Earth.Backend;
+using Back2Earth.Backend.Game;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -131,6 +132,44 @@ public class RedisTests : IDisposable
         var id = await audio.RegisterAsync("voice", "Still here.");
         Assert.NotNull(await audio.GetMp3Async(id));
         Assert.Equal(1, voice.Calls);
+    }
+
+    private RedisLeaderboardCache Board(SharedState shared) =>
+        new(shared, TimeSpan.FromMinutes(1), NullLogger<RedisLeaderboardCache>.Instance);
+
+    [RedisFact]
+    public async Task LeaderboardCacheIsSharedAndAWinClearsItEverywhere()
+    {
+        var a = Board(Instance());
+        var b = Board(Instance());
+        var loads = 0;
+        IReadOnlyList<BestTime> board = [new BestTime(1, "GuestBEEF", 90.5)];
+        Task<IReadOnlyList<BestTime>> Load() { Interlocked.Increment(ref loads); return Task.FromResult(board); }
+
+        Assert.Equal(board, await a.GetAsync(Load));
+        Assert.Equal(board, await b.GetAsync(Load)); // B reads what A cached
+        Assert.Equal(1, loads);
+
+        board = [new BestTime(1, "Kien", 80.0), new BestTime(2, "GuestBEEF", 90.5)];
+        await a.InvalidateAsync(); // a win on A...
+        Assert.Equal(board, await b.GetAsync(Load)); // ...and B shows it at once
+        Assert.Equal(2, loads);
+    }
+
+    [RedisFact]
+    public async Task LeaderboardLoadThatStartedBeforeAWinIsNotCached()
+    {
+        var cache = Board(Instance());
+        var slow = new TaskCompletionSource<IReadOnlyList<BestTime>>();
+        var started = new TaskCompletionSource();
+        var stale = cache.GetAsync(() => { started.SetResult(); return slow.Task; }); // reads the board before the win commits
+        await started.Task;
+        await cache.InvalidateAsync(); // the win
+        slow.SetResult([new BestTime(1, "Old", 100)]);
+        await stale;
+
+        IReadOnlyList<BestTime> fresh = [new BestTime(1, "New", 50)];
+        Assert.Equal(fresh, await cache.GetAsync(() => Task.FromResult(fresh)));
     }
 
     [RedisFact]

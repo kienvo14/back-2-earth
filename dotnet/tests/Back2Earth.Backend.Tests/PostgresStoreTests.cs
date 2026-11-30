@@ -57,6 +57,27 @@ public class PostgresStoreTests(PostgresFixture db) : IClassFixture<PostgresFixt
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private async Task<long> EventCountAsync(string runToken)
+    {
+        await using var conn = new NpgsqlConnection(PostgresGameStore.ToConnectionString(db.Url));
+        await conn.OpenAsync();
+        await using var cmd = new NpgsqlCommand("SELECT count(*) FROM events WHERE run_token = $1", conn);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = runToken });
+        return (long)(await cmd.ExecuteScalarAsync())!;
+    }
+
+    [PostgresFact]
+    public async Task ConcurrentReportsEndARunOnceWithOneSetOfEvents()
+    {
+        var token = GameRules.NewToken(24);
+        await Store.StartRunAsync(token, null, Guest(), "", "");
+        var events = Enumerable.Range(0, 20).Select(i => new RunEvent(i * 0.25, "enter_room", i % 2 == 0 ? "cargo" : null, null)).ToList();
+        var run = new RunEnd(token, "lost", 0, 0, 0, 0, 10, events);
+        var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Store.FinishRunAsync(run, 30)));
+        Assert.Single(results, ended => ended);
+        Assert.Equal(20, await EventCountAsync(token));
+    }
+
     [Fact]
     public void ConvertsDatabaseUrls()
     {
@@ -96,8 +117,9 @@ public class PostgresStoreTests(PostgresFixture db) : IClassFixture<PostgresFixt
         var run = new RunEnd(token, "won", 1, 2, 3, 4, 100,
             [new RunEvent(1.5, "enter_room", "engineering", null), new RunEvent(2.0, "debris_hit", null, "x")]);
         Assert.True(await Store.FinishRunAsync(run, 0.5));
-        Assert.False(await Store.FinishRunAsync(run, 0.5)); // each run ends once
-        await Store.AddEventsAsync(token, run.Events);
+        Assert.Equal(2, await EventCountAsync(token));
+        Assert.False(await Store.FinishRunAsync(run, 0.5)); // each run ends once...
+        Assert.Equal(2, await EventCountAsync(token));      // ...and a second report adds no events
 
         var best = await Store.BestForAsync(GameRules.PlayerKey(null, guest));
         Assert.NotNull(best);

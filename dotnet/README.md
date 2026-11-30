@@ -32,17 +32,19 @@ A port of the Python backend (`companion_server.py`, `escape_dialogue.py`, `game
 ### Differences from the Python version
 
 - **Database connections:** Npgsql's connection pool replaces Python's single shared connection behind a lock, so database calls no longer queue. A dropped pooled connection is retried once.
-- **Run event reports:** a run's report of up to 300 events is written in one batched round trip.
+- **Ending a run:** `POST /runs/end` ends the run and writes its events (up to 300) in one transaction. All the events go in one `INSERT … SELECT FROM unnest(…)` statement. Python used two transactions and one `INSERT` per event. A second report for the same run waits on a row lock, then finds the run ended and writes nothing.
+- **Leaderboard cache:** the top 20 is cached for `LEADERBOARD_CACHE_SECONDS` (default 2, 0 turns it off), in Redis when `REDIS_URL` is set and otherwise in the process. A win, a claimed run or a deleted account clears it at once, so a new best time shows immediately. The TTL only limits staleness from writers that don't clear it, such as Python instances. Concurrent misses share one database query.
 - **Local dev store:** `B2E_IN_MEMORY_DB=1` gives a throwaway in-memory accounts and leaderboard store. It replaces `server/dev_save_server.py`.
 
 ### Shared state in Redis
 
-With `REDIS_URL` set (for example `redis://localhost:6379`, or `rediss://` for TLS), every backend instance shares three things:
+With `REDIS_URL` set (for example `redis://localhost:6379`, or `rediss://` for TLS), every backend instance shares four things:
 
 | What | How |
 |---|---|
 | Per-player rate limits | An atomic token bucket in a Lua script. It uses Redis's own clock (`TIME`), so instances whose clocks drift still agree. |
 | Daily AI spend caps | One counter per UTC day, so 3 instances spend 1× the cap, not 3×. |
+| The leaderboard's top 20 | Cached for 2 s. A win on any instance clears it for all of them. A generation counter stops a load that began before the win from writing the old board back. |
 | Voice lines | Line text and MP3s are kept for a day. A Redis lock (`LockTake`) makes sure each line is synthesized, and paid for, once across all instances. The others wait for the result. |
 
 Any instance can then serve a voice line another one wrote. Sticky routing in the load balancer becomes an optimisation rather than a requirement, and a failover no longer loses pending audio.

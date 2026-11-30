@@ -27,9 +27,11 @@ public interface IGameStore
     Task StartRunAsync(string runToken, long? accountId, string? guestId, string suit, string client);
     /// <summary>Age by the server clock, whether it ended, and who played it; null if unknown.</summary>
     Task<RunInfo?> RunInfoAsync(string runToken);
-    /// <summary>True if this call ended the run (each run ends once).</summary>
+    /// <summary>
+    /// Ends the run and stores its events, atomically. True if this call ended it
+    /// (each run ends once); if not, no events are written.
+    /// </summary>
     Task<bool> FinishRunAsync(RunEnd run, double durationSeconds);
-    Task AddEventsAsync(string runToken, IReadOnlyList<RunEvent> events);
     /// <summary>Moves a guest run finished within the last hour to the account. True if it did.</summary>
     Task<bool> ClaimRunAsync(string runToken, long accountId);
 
@@ -189,14 +191,9 @@ public sealed class InMemoryGameStore : IGameStore
             r.End = Clock;
             r.Outcome = run.Outcome;
             r.Duration = durationSeconds;
+            _events.AddRange(run.Events.Select(e => (run.RunToken, e)));
             return Task.FromResult(true);
         }
-    }
-
-    public Task AddEventsAsync(string runToken, IReadOnlyList<RunEvent> events)
-    {
-        lock (_gate) _events.AddRange(events.Select(e => (runToken, e)));
-        return Task.CompletedTask;
     }
 
     public Task<bool> ClaimRunAsync(string runToken, long accountId)

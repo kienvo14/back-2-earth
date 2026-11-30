@@ -47,7 +47,15 @@ public static class BackendApp
             : ActivatorUtilities.CreateInstance<RedisAudioStore>(sp));
         services.AddSingleton<Companion>();
         services.AddSingleton<EscapeDialogue>();
-        services.AddSingleton(_ => new GameHost(CreateGame(options, builder.Configuration)));
+        services.AddSingleton<ILeaderboardCache>(sp =>
+        {
+            var ttl = TimeSpan.FromSeconds(options.LeaderboardCacheSeconds);
+            var shared = sp.GetRequiredService<SharedState>();
+            return shared.Redis is null || ttl == TimeSpan.Zero
+                ? new LocalLeaderboardCache(ttl)
+                : new RedisLeaderboardCache(shared, ttl, sp.GetRequiredService<ILogger<RedisLeaderboardCache>>());
+        });
+        services.AddSingleton(sp => new GameHost(CreateGame(options, builder.Configuration, sp.GetRequiredService<ILeaderboardCache>())));
         services.AddSingleton<Api>();
         overrides?.Invoke(services);
 
@@ -67,13 +75,13 @@ public static class BackendApp
         return app;
     }
 
-    private static GameService? CreateGame(BackendOptions options, IConfiguration config)
+    private static GameService? CreateGame(BackendOptions options, IConfiguration config, ILeaderboardCache board)
     {
         if (options.DatabaseUrl.Length > 0)
-            return new GameService(new PostgresGameStore(options.DatabaseUrl));
+            return new GameService(new PostgresGameStore(options.DatabaseUrl), board: board);
         // Local client testing without Postgres (replaces server/dev_save_server.py). Data vanishes on exit.
         if (config["B2E_IN_MEMORY_DB"] == "1")
-            return new GameService(new InMemoryGameStore());
+            return new GameService(new InMemoryGameStore(), board: board);
         return null;
     }
 }

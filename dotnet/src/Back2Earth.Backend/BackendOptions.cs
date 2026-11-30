@@ -44,6 +44,11 @@ public sealed class BackendOptions
     public string RedisUrl { get; set; } = "";
     /// <summary>Key prefix, so several deployments (or tests) can share one Redis.</summary>
     public string RedisPrefix { get; set; } = "b2e:";
+    /// <summary>
+    /// How long the leaderboard's top 20 is cached (0 turns caching off). Wins clear it
+    /// at once, so this only bounds staleness from writers that don't (Python instances).
+    /// </summary>
+    public double LeaderboardCacheSeconds { get; set; } = 2;
 
     // Spend caps (the endpoints are public and the keys cost money).
     public int TextCallsPerDay { get; set; } = 3000;
@@ -97,6 +102,7 @@ public sealed class BackendOptions
             DatabaseUrl = S("DATABASE_URL", ""),
             RedisUrl = S("REDIS_URL", ""),
             RedisPrefix = S("REDIS_PREFIX", d.RedisPrefix),
+            LeaderboardCacheSeconds = Math.Max(0, D("LEADERBOARD_CACHE_SECONDS", d.LeaderboardCacheSeconds)),
             TextCallsPerDay = I("TEXT_CALLS_PER_DAY", d.TextCallsPerDay),
             TtsCharsPerDay = I("TTS_CHARS_PER_DAY", d.TtsCharsPerDay),
         };
